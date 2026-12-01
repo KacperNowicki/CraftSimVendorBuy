@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0 - 2026-12-01
+
+- Supports WoW 12.1.7 (interface 120107) and loads cleanly on WoW Forever (interface 16001). CraftSim doesn't run on Forever yet, so there the button stays inactive and explains why.
+- Events a client doesn't know are skipped instead of stopping the addon from loading.
+- Gold amounts use `C_CurrencyInfo.GetCoinTextureString` when available.
+- The release package now contains only the files the game loads.
+
 ## 1.4.0 - 2026-11-03
 
 - Batches return to 10,000 items by default (1.3.0 capped them at 5,000 items / 5 requests). Configure with `/csvb batch <n>`.

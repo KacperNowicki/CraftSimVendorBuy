@@ -19,4 +19,4 @@ The tooltip shows quantities, cost, confirmed purchases and purchase errors. Auc
 - `/csvb roundup on|off` – round partial vendor bundles up (default on)
 - `/csvb debug on|off` – diagnostic output
 
-Requires WoW Retail and CraftSim. Licensed under the [MIT License](LICENSE).
+Requires WoW Retail and CraftSim. The addon also loads on WoW Forever, but stays inactive there until CraftSim supports Forever. Licensed under the [MIT License](LICENSE).

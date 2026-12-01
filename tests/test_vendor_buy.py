@@ -709,6 +709,49 @@ class VendorBuyTests(unittest.TestCase):
         """)
 
 
+class ForeverClientTests(unittest.TestCase):
+    """WoW Forever (16001): CraftSim isn't available and some retail events may not exist."""
+
+    def setUp(self):
+        self.lua = LuaRuntime(unpack_returned_tuples=True)
+        self.lua.execute((TESTS / "wow_mock.lua").read_text(encoding="utf-8"))
+        # Like the real client: registering an unknown event raises an error.
+        self.lua.execute("""
+            CraftSimAPI = nil
+            local unknown = { MERCHANT_FILTER_ITEM_UPDATE = true }
+            C_EventUtils = { IsEventValid = function(event) return not unknown[event] end }
+            local create = CreateFrame
+            function CreateFrame(...)
+                local frame = create(...)
+                local register = frame.RegisterEvent
+                function frame:RegisterEvent(name)
+                    if unknown[name] then error('Attempt to register unknown event "' .. name .. '"') end
+                    return register(self, name)
+                end
+                return frame
+            end
+        """)
+        g = self.lua.globals()
+        for name in ("AuctionatorSync", "CraftSimVendorBuy"):
+            g.source = (ROOT / "CraftSimVendorBuy" / f"{name}.lua").read_text(encoding="utf-8-sig")
+            self.lua.execute("assert(loadstring(source))('CraftSimVendorBuy')")
+        self.lua.execute("S.event('ADDON_LOADED', 'CraftSimVendorBuy')")
+
+    def test_loads_without_craftsim_or_unknown_events_and_never_buys(self):
+        self.lua.execute("""
+            assert(SlashCmdList.CRAFTSIMVENDORBUY, 'file aborted before the slash command was defined')
+            S.open()
+            S.advance(1)
+            assert(S.button().shown and not S.clickable())
+            assert(S.tooltip():find('CraftSim'), 'tooltip should explain CraftSim is missing')
+            SlashCmdList.CRAFTSIMVENDORBUY('status')
+            S.event('BAG_UPDATE_DELAYED')
+            S.advance(10)
+            assert(#S.purchases == 0)
+            S.close()
+        """)
+
+
 class DefaultBatchTests(unittest.TestCase):
     """Shipped defaults: 10,000-item batches across reagents, bundles rounded up."""
     BATCH_ITEMS = None

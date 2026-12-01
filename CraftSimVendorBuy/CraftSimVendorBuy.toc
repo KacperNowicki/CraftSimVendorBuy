@@ -1,8 +1,9 @@
-## Interface: 120007, 120100, 120105
+## Interface: 120100, 120105, 120107, 16001
 ## Title: CraftSim Vendor Buy
 ## Notes: Buy the missing CraftSim vendor order in confirmed batches after one click.
 ## Author: KacperNowicki
-## Version: 1.4.0
+## Version: 1.5.0
+## X-Curse-Project-ID: 1691317
 ## Category: Professions
 ## IconTexture: Interface\AddOns\CraftSimVendorBuy\Media\Icon.tga
 ## X-License: MIT

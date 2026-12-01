@@ -606,7 +606,8 @@ local function Buy()
 end
 
 local function Money(copper)
-    if type(GetCoinTextureString) == "function" then return GetCoinTextureString(copper) end
+    local format = C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString or GetCoinTextureString
+    if type(format) == "function" then return format(copper) end
     return string.format("%dg %ds %dc", math.floor(copper / 10000),
         math.floor(copper / 100) % 100, copper % 100)
 end
@@ -848,7 +849,10 @@ end)
 
 for _, event in ipairs({ "ADDON_LOADED", "MERCHANT_SHOW", "MERCHANT_CLOSED", "MERCHANT_UPDATE",
     "MERCHANT_FILTER_ITEM_UPDATE", "BAG_UPDATE_DELAYED", "PLAYER_MONEY", "GET_ITEM_INFO_RECEIVED", "UI_ERROR_MESSAGE" }) do
-    events:RegisterEvent(event)
+    -- Skip events a client flavor (e.g. WoW Forever) doesn't know instead of erroring at load.
+    if not (C_EventUtils and C_EventUtils.IsEventValid) or C_EventUtils.IsEventValid(event) then
+        events:RegisterEvent(event)
+    end
 end
 
 SLASH_CRAFTSIMVENDORBUY1 = "/csvb"
