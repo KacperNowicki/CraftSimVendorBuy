@@ -6,9 +6,9 @@ local warnings = {}
 -- cancellation invalidates its queued callbacks without discarding receipts.
 local receipts = {}
 local progress = { requested = 0, received = 0 }
-local lastError, syncNotice, unavailableReason
+local lastError, syncNotice, unavailableReason, queueEmpty, lastTransition
 local RECOVERY_DELAY, QUIET_DELAY = 2, 1
-local BATCH_DELAY, STALL_DELAY = 0.05, 5
+local BATCH_DELAY, STALL_DELAY, CLICK_GUARD, RECEIPT_GRACE = 0.05, 5, 0.75, 10
 -- One batch may span several reagents. Items are bounded by the configurable
 -- batch size; calls are a hard safety bound for small vendor stack limits.
 local DEFAULT_BATCH_ITEMS, MAX_BATCH_ITEMS, BATCH_CALLS = 10000, 50000, 50
@@ -99,13 +99,10 @@ local function Missing()
         Debug("CraftSim Craft Queue is not initialized.")
         return nil
     end
-    -- This is a temporary display calculation cache in installed CraftSim.
-    -- Never read a partially populated cache or mutate CraftSim to bypass it.
-    if queue.itemCountCache ~= nil then
-        unavailableReason = "CraftSim is updating its queue."
-        Debug("CraftSim is updating its queue inventory cache; retry on refresh.")
-        return nil
-    end
+    -- CRAFTQ.itemCountCache is never filled with entries (an empty cache reads
+    -- exactly like none), and it stays {} forever if a CraftSim queue redraw
+    -- errors, so it must not block buying.
+    queueEmpty = next(queue.craftQueue.craftQueueItems) == nil
     local entries
     ok, entries = pcall(shopping.GetMissingReagentsFromCraftQueue, shopping, false)
     if not ok or type(entries) ~= "table" then
@@ -147,10 +144,13 @@ local function Missing()
         if result[id] then
             -- CraftSim maps several queue reagents (e.g. soulbound variants) to
             -- one purchasable item and subtracts the same inventory from each.
-            -- Their sum could overbuy; the largest entry never exceeds true need.
-            result[id].quantity = math.max(result[id].quantity, quantity)
+            -- The sum subtracts that inventory at least once, so it doesn't
+            -- exceed the true need (the largest entry alone can underbuy).
+            -- Only owning the soulbound source item, which CraftSim doesn't
+            -- count, could make it overbuy; no vendor sells the mapped items.
+            result[id].quantity = result[id].quantity + quantity
             result[id].name = Name(result[id].name, entry.itemName)
-            Debug("Merged duplicate CraftSim itemID " .. id .. " conservatively.")
+            Debug("Merged duplicate CraftSim itemID " .. id .. ".")
         else
             result[id] = { quantity = quantity, name = entry.itemName, quality = entry.qualityID }
         end
@@ -179,6 +179,19 @@ local function BatchProgress(batch)
 end
 
 local function Reconcile()
+    -- Vendor deliveries arrive within seconds. Once away from the merchant,
+    -- bag gains come from the bank, mail or the auction house; never credit
+    -- them to an old purchase (or lower CraftSim's Auctionator entry for them).
+    if not merchantOpen and not order then
+        local now = GetTime()
+        if active and now - active.lastProgress >= RECEIPT_GRACE then active = nil end
+        for id, receipt in pairs(receipts) do
+            local line = active and active.byId[id]
+            if not (line and line.receipt == receipt) and now - receipt.requestedAt >= RECEIPT_GRACE then
+                receipts[id] = nil
+            end
+        end
+    end
     for id, receipt in pairs(receipts) do
         local received = math.min(receipt.requested, math.max(0, BagCount(id) - receipt.before))
         if received > receipt.received then
@@ -186,7 +199,12 @@ local function Reconcile()
             receipt.received = received
             progress.received = progress.received + delta
             local line = active and active.byId[id]
-            if line and line.receipt == receipt then active.lastProgress = GetTime() end
+            if line and line.receipt == receipt then
+                active.lastProgress = GetTime()
+                -- Without an order nothing polls; repaint once the quiet window
+                -- ends so the recovery action becomes clickable again.
+                if not order then C_Timer.After(QUIET_DELAY, RequestRefresh) end
+            end
             if receipt.sync and CraftSimVendorBuySync then
                 local ok, reason = CraftSimVendorBuySync.Apply(receipt.sync, received)
                 if not ok then
@@ -214,6 +232,16 @@ local function Reconcile()
             end
             if received < line.quantity then done = false end
         end
+        -- Items of the same reagent from elsewhere (loot, trade, a manual buy)
+        -- also raise bag counts. A batch is only complete once its gold has
+        -- been spent too, so such items can't release the next batch early.
+        -- Only decreases count: gold coming in (selling junk) must not hide it.
+        local money = GetMoney()
+        if Integer(money, 0) then
+            if money < active.lastMoney then active.spent = active.spent + active.lastMoney - money end
+            active.lastMoney = money
+        end
+        if done and active.spent < active.cost then done = false end
     end
     -- Completed receipts can never receive more items (their Auctionator sync
     -- already saw the full amount); drop them so later bag events stop
@@ -228,7 +256,7 @@ local function Reconcile()
         local completed = active
         Debug("Batch received: " .. completed.quantity .. " items in " .. #completed.lines .. " reagents")
         active = nil
-        if order and completed.order == order then QueueNext(order) end
+        if order and completed.order == order then QueueNext(order) else lastTransition = GetTime() end
     end
 end
 
@@ -340,7 +368,7 @@ local function BuildView(limits, force)
             if limits then entry.quantity = math.min(entry.quantity, limits[id] or 0) end
             data.total = data.total + entry.quantity
         end
-        local seen, priced, chosen, reason = {}, {}, {}, "No missing reagents are sold by this merchant."
+        local seen, priced, chosen, reason = {}, {}, {}, "Nothing left to buy from this merchant."
         local batchItems = BatchItems()
         for slot = 1, count do
             local id = GetMerchantItemID(slot)
@@ -371,6 +399,8 @@ local function BuildView(limits, force)
                             reason = "Batch size is smaller than a vendor bundle; raise it with /csvb batch."
                         elseif not RoundUp() and entry.quantity < offer.bundle then
                             reason = "Need fewer items than a vendor bundle (/csvb roundup on buys it)."
+                        elseif offer.stock ~= -1 and offer.stock < offer.bundle then
+                            reason = "Merchant stock is below one vendor bundle."
                         else
                             reason = "Not enough gold for a vendor bundle."
                         end
@@ -388,13 +418,15 @@ local function BuildView(limits, force)
             left = left - take
         end
         data.reason = reason
-        if data.total == 0 then
+        if queueEmpty then
+            data.reason = "CraftSim's Craft Queue is empty."
+        elseif data.total == 0 then
             data.state, data.reason = "complete", "All queue reagents have been acquired."
         elseif data.offer then
             data.state = "ready"
         end
     else
-        data.reason = unavailableReason or "CraftSim is updating its queue."
+        data.reason = unavailableReason or "CraftSim data is not available."
     end
     if active then
         data.state = CanRecover() and "recover" or "waiting"
@@ -412,6 +444,7 @@ StopOrder = function(reason, problem)
     if not order then return end
     lastOrder = order
     order = nil
+    lastTransition = GetTime()
     missingDirty = true
     if problem then lastError = reason end
     Print(reason .. " " .. lastOrder.received .. " / " .. lastOrder.total .. " items confirmed.")
@@ -461,7 +494,7 @@ local function ReceiptFor(offer)
         or snapshot.listName ~= receipt.sync.listName)
     if not receipt or receipt.received == receipt.requested or count < receipt.before + receipt.received
         or changedList or (receipt.sync and (receipt.sync.finished or receipt.sync.stopped)) then
-        receipt = { before = count, requested = 0, received = 0, sync = snapshot }
+        receipt = { before = count, requested = 0, received = 0, requestedAt = GetTime(), sync = snapshot }
         receipts[offer.id] = receipt
         if reason then Debug("Auctionator snapshot: " .. reason) end
     end
@@ -497,11 +530,12 @@ SendNext = function(run, prepared)
             StopOrder(data.total == 0 and "Vendor order complete." or data.reason, false)
             return
         end
-        local batch = { quantity = 0, started = GetTime(), lastProgress = GetTime(),
-            order = run, submitting = true, calls = 0, lines = {}, byId = {} }
-        active, submittedBatch = batch, batch
         local budget = GetMoney()
         if not Integer(budget, 0) then error("Cannot safely read gold.") end
+        local batch = { quantity = 0, started = GetTime(), lastProgress = GetTime(),
+            order = run, submitting = true, calls = 0, lines = {}, byId = {},
+            lastMoney = budget, spent = 0, cost = 0 }
+        active, submittedBatch = batch, batch
         local itemsLeft = BatchItems()
         -- A bounded burst across reagents: never more than the batch size or
         -- BATCH_CALLS legal requests. Reserve gold and stock locally because
@@ -530,6 +564,7 @@ SendNext = function(run, prepared)
                     batch.byId[offer.id] = line
                 end
                 line.receipt.requested = line.receipt.requested + quantity
+                line.receipt.requestedAt = GetTime()
                 progress.requested = progress.requested + quantity
                 line.quantity = line.quantity + quantity
                 batch.quantity = batch.quantity + quantity
@@ -537,6 +572,7 @@ SendNext = function(run, prepared)
                 left = left - quantity
                 itemsLeft = itemsLeft - quantity
                 budget = budget - quantity / current.bundle * current.price
+                batch.cost = batch.cost + quantity / current.bundle * current.price
                 if stockLeft ~= -1 then stockLeft = stockLeft - quantity end
                 Debug("BuyMerchantItem(" .. current.slot .. ", " .. quantity .. ") itemID=" .. current.id)
                 BuyMerchantItem(current.slot, quantity)
@@ -582,6 +618,12 @@ local function Buy()
                     " items. Click again to buy the remaining order.")
                 active = nil
             end
+            return
+        end
+        -- A click aimed at cancel or recovery must not start a new order if the
+        -- old one ended just before it landed.
+        if lastTransition and GetTime() - lastTransition < CLICK_GUARD then
+            Print("The previous order just ended; click again to start a new one.")
             return
         end
         local data = BuildView(nil, true)
@@ -654,10 +696,19 @@ local function Tooltip()
         GameTooltip:AddLine(view.reason, 0.75, 0.75, 0.75, true)
     end
     if view.total > 0 then
-        GameTooltip:AddDoubleLine("Still missing from queue", tostring(view.total))
-        for i, item in ipairs(view.needs) do
-            if i > 10 then GameTooltip:AddLine("More reagents needed..."); break end
-            GameTooltip:AddDoubleLine(item.name, tostring(item.quantity), 0.8, 0.8, 0.8, 1, 1, 1)
+        -- The header counts only the rows listed (reagents this merchant sells).
+        local here = 0
+        for _, item in ipairs(view.needs) do here = here + item.quantity end
+        if here > 0 then
+            GameTooltip:AddDoubleLine("Still missing here", tostring(here))
+            for i, item in ipairs(view.needs) do
+                if i > 10 then GameTooltip:AddLine("More reagents needed..."); break end
+                GameTooltip:AddDoubleLine(item.name, tostring(item.quantity), 0.8, 0.8, 0.8, 1, 1, 1)
+            end
+        end
+        if view.total > here then
+            GameTooltip:AddDoubleLine("Queue reagents sold elsewhere", tostring(view.total - here),
+                0.75, 0.75, 0.75, 0.75, 0.75, 0.75)
         end
         if view.cost > 0 then GameTooltip:AddDoubleLine("Remaining vendor cost", Money(view.cost)) end
     end
@@ -836,8 +887,9 @@ events:SetScript("OnEvent", function(_, event, arg, message)
         missingDirty = true
     end
     -- Observe late delivery after stopping too; only a live order can continue.
-    if event == "BAG_UPDATE_DELAYED" then
-        missingDirty = true
+    -- Gold may be debited after the items arrive, so money changes reconcile too.
+    if event == "BAG_UPDATE_DELAYED" or event == "PLAYER_MONEY" then
+        if event == "BAG_UPDATE_DELAYED" then missingDirty = true end
         local ok, err = pcall(Reconcile)
         if not ok then
             lastError = "Cannot check received items: " .. tostring(err)

@@ -192,6 +192,10 @@ end
 function print(message) S.messages[#S.messages + 1] = tostring(message) end
 function issecretvalue(value) return false end
 function GetMoney() return S.money end
+function S.payPending()
+    S.money, S.pendingCost = S.money - (S.pendingCost or 0), 0
+    S.event("PLAYER_MONEY")
+end
 function GetMerchantNumItems()
     S.counters.merchantScans = S.counters.merchantScans + 1
     return #S.offers
@@ -227,6 +231,10 @@ function BuyMerchantItem(slot, quantity)
     batch.items[purchase.id] = (batch.items[purchase.id] or 0) + quantity
     if S.purchaseHook then S.purchaseHook(purchase, #S.purchases) end
     if S.purchaseError then error(S.purchaseError) end
+    -- Gold is debited per request (S.deferMoney holds it until S.payPending()).
+    local offer = S.offers[slot]
+    local cost = offer and quantity / offer.stackCount * offer.price or 0
+    if S.deferMoney then S.pendingCost = (S.pendingCost or 0) + cost else S.money = S.money - cost end
     -- Inventory changes occur only when a test explicitly delivers a receipt.
 end
 C_Item = {}

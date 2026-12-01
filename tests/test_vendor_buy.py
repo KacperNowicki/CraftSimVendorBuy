@@ -524,10 +524,11 @@ class VendorBuyTests(unittest.TestCase):
         self.check("""
             S.click()
             S.receive(1001, 5000)
-            S.craftSim.CRAFTQ.itemCountCache = {}
+            local queue = S.craftSim.CRAFTQ.craftQueue
+            S.craftSim.CRAFTQ.craftQueue = nil
             S.advance(0.5)
             assert(#S.groups == 1)
-            S.craftSim.CRAFTQ.itemCountCache = nil
+            S.craftSim.CRAFTQ.craftQueue = queue
             S.advance(0.5)
             assert(#S.groups == 2, 'temporary CraftSim cache stopped recoverable run')
         """)
@@ -536,13 +537,97 @@ class VendorBuyTests(unittest.TestCase):
         self.check("""
             S.click()
             S.receive(1001, 5000)
-            S.craftSim.CRAFTQ.itemCountCache = {}
+            local queue = S.craftSim.CRAFTQ.craftQueue
+            S.craftSim.CRAFTQ.craftQueue = nil
             S.advance(30)
             assert(#S.groups == 1)
-            S.craftSim.CRAFTQ.itemCountCache = nil
+            S.craftSim.CRAFTQ.craftQueue = queue
             S.event('BAG_UPDATE_DELAYED')
             S.advance(30)
             assert(#S.groups == 1, 'data becoming available restarted expired run')
+        """)
+
+    def test_foreign_items_cannot_release_next_batch_before_gold_is_spent(self):
+        self.check("""
+            S.deferMoney = true
+            S.need[1001] = 200
+            CraftSimVendorBuyDB.batchItems = 100
+            S.event('MERCHANT_UPDATE')
+            S.click()
+            S.receive(1001, 100)  -- looted/traded, not the purchase
+            S.advance(0.05)
+            assert(#S.batches == 1, 'foreign items released the next batch')
+            S.receive(1001, 100)  -- the purchase arrives with its gold
+            S.payPending()
+            S.advance(30)
+            local bought = 0
+            for _, p in ipairs(S.purchases) do bought = bought + p.quantity end
+            assert(bought == 100, 'overbought: ' .. bought)
+        """)
+
+    def test_gold_income_during_batch_does_not_stall_order(self):
+        # Selling junk (or an auto-sell addon) while a batch is in flight.
+        self.check("""
+            S.click()
+            S.money = S.money + 50000
+            S.event('PLAYER_MONEY')
+            S.receive(1001, 5000)
+            S.advance(0.05)
+            assert(#S.groups == 2, 'gold income stalled the order')
+        """)
+
+    def test_bank_withdrawal_after_failed_purchase_is_not_credited(self):
+        self.load_sync()
+        self.check("""
+            S.setupShopping(100)
+            S.need[1001] = 100
+            S.event('MERCHANT_UPDATE')
+            S.click()
+            S.receive(1001, 60)
+            S.event('UI_ERROR_MESSAGE', 3, ERR_INV_FULL)
+            assert(S.shopping.quantity() == 40)
+            S.advance(30)
+            S.close()
+            S.advance(30)
+            S.receive(1001, 30)  -- withdrawn from the bank, not a vendor delivery
+            assert(S.shopping.quantity() == 40, 'bank items lowered the Auctionator entry')
+        """)
+
+    def test_click_right_after_order_ends_does_not_start_new_order(self):
+        self.check("""
+            S.need[1001] = 100
+            S.event('MERCHANT_UPDATE')
+            S.click()
+            S.need[1001] = 300
+            assert(S.tooltip():find('click to cancel', 1, true))
+            S.receive(1001, 100)
+            S.advance(0.06)
+            S.click()  -- aimed at cancel; the order ended just before
+            assert(#S.purchases == 1, 'cancel click started a new order')
+            S.advance(1)
+            S.click()
+            assert(#S.purchases == 2)
+        """)
+
+    def test_recovery_action_returns_after_late_partial_delivery(self):
+        self.check("""
+            S.click()
+            S.advance(10)
+            assert(S.clickable())
+            S.receive(1001, 1000)
+            S.advance(30)
+            assert(S.clickable(), 'recovery button stayed disabled')
+        """)
+
+    def test_low_stock_is_not_reported_as_missing_gold(self):
+        self.check("""
+            S.offers[1].stackCount = 5
+            S.offers[1].numAvailable = 3
+            S.money = 10000000
+            S.event('MERCHANT_UPDATE')
+            S.advance(1)
+            local tip = S.tooltip()
+            assert(tip:find('stock is below', 1, true) and not tip:find('gold', 1, true), tip)
         """)
 
     def test_ready_and_running_tooltips_refresh_while_hovered(self):
@@ -648,6 +733,7 @@ class VendorBuyTests(unittest.TestCase):
             S.need[1001] = 200
             S.craftSim.CRAFTQ.UI:UpdateQueueDisplay()
             S.event('MERCHANT_UPDATE')
+            S.advance(1)
             S.click()
             assert(#S.groups == 2 and S.groups[2].quantity == 100)
         """)
@@ -700,7 +786,7 @@ class VendorBuyTests(unittest.TestCase):
             S.bags[1001] = 0
             S.setupShopping(5000)
             S.craftSimListener.CRAFTSIM_CRAFTQUEUE_QUEUE_PROCESS_FINISHED()
-            S.advance(0)
+            S.advance(1)
             S.click()
             assert(#S.groups == 3 and S.groups[3].quantity == 5000)
             S.receive(1001, 5000)
@@ -905,7 +991,10 @@ class DefaultBatchTests(unittest.TestCase):
             assert(S.counters.bagReads == 0, 'finished receipts were re-read on every bag event')
         """)
 
-    def test_duplicate_craftsim_entries_merge_without_overbuying(self):
+    def test_duplicate_craftsim_entries_sum_without_overbuying(self):
+        # Queue needs 400 + 600 mapped to one item with 100 owned: true need 900.
+        # CraftSim reports 300 and 500 (owned subtracted from each); the sum
+        # (800) never exceeds the true need, the larger entry alone underbuys.
         self.check("""
             function S.craftSim.SHOPPING:GetMissingReagentsFromCraftQueue()
                 return {{itemID = 1001, quantity = 300, itemName = 'Reagent 1001'},
@@ -914,7 +1003,39 @@ class DefaultBatchTests(unittest.TestCase):
             S.craftSim.CRAFTQ.UI:UpdateQueueDisplay()
             S.event('MERCHANT_UPDATE')
             S.click()
-            assert(#S.purchases == 1 and S.purchases[1].quantity == 500)
+            assert(#S.purchases == 1 and S.purchases[1].quantity == 800)
+        """)
+
+    def test_stale_craftsim_item_count_cache_does_not_block_buying(self):
+        # A CraftSim queue redraw that errors leaves CRAFTQ.itemCountCache = {}.
+        self.check("""
+            S.craftSim.CRAFTQ.itemCountCache = {}
+            S.event('MERCHANT_UPDATE')
+            S.advance(600)
+            assert(S.clickable(), 'stale CraftSim cache blocked buying')
+            S.click()
+            assert(#S.purchases > 0)
+        """)
+
+    def test_empty_craft_queue_is_not_reported_as_complete(self):
+        self.check("""
+            S.craftSim.CRAFTQ.craftQueue.craftQueueItems = {}
+            function S.craftSim.SHOPPING:GetMissingReagentsFromCraftQueue() return {} end
+            S.event('MERCHANT_UPDATE')
+            S.advance(1)
+            local tip = S.tooltip()
+            assert(not S.clickable() and not tip:find('acquired'), tip)
+            assert(tip:find('Craft Queue is empty'), tip)
+        """)
+
+    def test_tooltip_header_counts_only_reagents_sold_here(self):
+        self.check("""
+            S.need[2002] = 500
+            S.event('MERCHANT_UPDATE')
+            S.advance(1)
+            local tip = S.tooltip()
+            assert(tip:find('Still missing here | ' .. S.need[1001], 1, true), tip)
+            assert(tip:find('Queue reagents sold elsewhere | 500', 1, true), tip)
         """)
 
     def test_toc_supports_current_retail_client(self):
