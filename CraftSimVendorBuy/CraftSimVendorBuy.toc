@@ -2,7 +2,7 @@
 ## Title: CraftSim Vendor Buy
 ## Notes: Buy the missing CraftSim vendor order in confirmed batches after one click.
 ## Author: KacperNowicki
-## Version: 1.5.0
+## Version: 1.5.1
 ## X-Curse-Project-ID: 1691317
 ## Category: Professions
 ## IconTexture: Interface\AddOns\CraftSimVendorBuy\Media\Icon.tga

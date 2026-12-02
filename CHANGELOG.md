@@ -1,13 +1,6 @@
 # Changelog
 
-## 1.5.0 - 2026-12-01
-
-- Supports WoW 12.1.7 (interface 120107) and loads cleanly on WoW Forever (interface 16001). CraftSim doesn't run on Forever yet, so there the button stays inactive and explains why.
-- Events a client doesn't know are skipped instead of stopping the addon from loading.
-- Gold amounts use `C_CurrencyInfo.GetCoinTextureString` when available.
-- The release package now contains only the files the game loads.
-
-Fixes:
+## 1.5.1 - 2026-12-02
 
 - A CraftSim queue redraw that failed could leave the button stuck on "CraftSim is updating its queue" until the queue redrew successfully.
 - The tooltip's missing count now covers only reagents this merchant sells; the rest are listed as "sold elsewhere". After buying everything a vendor sells, the reason no longer reads like a failure.
@@ -18,6 +11,13 @@ Fixes:
 - After a failed purchase, reagents later taken from the bank, mail or the auction house are no longer counted as vendor deliveries or subtracted from CraftSim's Auctionator list.
 - Duplicate CraftSim entries for one vendor item are summed instead of taking the largest, which could underbuy.
 - Low merchant stock is no longer reported as "Not enough gold".
+
+## 1.5.0 - 2026-12-01
+
+- Supports WoW 12.1.7 (interface 120107) and loads cleanly on WoW Forever (interface 16001). CraftSim doesn't run on Forever yet, so there the button stays inactive and explains why.
+- Events a client doesn't know are skipped instead of stopping the addon from loading.
+- Gold amounts use `C_CurrencyInfo.GetCoinTextureString` when available.
+- The release package now contains only the files the game loads.
 
 ## 1.4.0 - 2026-11-03
 
